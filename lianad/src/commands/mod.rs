@@ -70,6 +70,8 @@ pub enum CommandError {
     /// An error that might occur in the racy rescan triggering logic.
     RescanTrigger(String),
     RecoveryNotAvailable,
+    /// The sweep address of a recovery one belongs to the same wallet
+    RecoveryToOwnAddress(bitcoin::Address),
     // Include timelock in error as it may not have been set explicitly by the user.
     OutpointNotRecoverable(bitcoin::OutPoint, /* timelock */ u16),
     /// Overflowing or unhardened derivation index.
@@ -121,6 +123,14 @@ impl fmt::Display for CommandError {
                 f,
                 "No coin currently spendable through this timelocked recovery path."
             ),
+            Self::RecoveryToOwnAddress(addr) => {
+                write!(
+                    f,
+                    "Recovery address '{addr}' belongs to this wallet. Recovered \
+                    funds would be locked under the same descriptor again. Set \
+                    `allow_own_address` to allow it."
+                )
+            }
             Self::OutpointNotRecoverable(op, t) => {
                 write!(f, "Coin at '{op}' is not recoverable with timelock '{t}'",)
             }
@@ -1251,12 +1261,16 @@ impl DaemonControl {
     /// otherwise not currently recoverable using the given recovery path.
     ///
     /// Note that not all coins may be spendable through a single recovery path at the same time.
+    ///
+    /// By default an error is returned if the sweep address belongs to this same wallet. Set
+    /// `allow_own_address` to allow recovered funds to be locked under the same descriptor.
     pub fn create_recovery(
         &self,
         address: bitcoin::Address<address::NetworkUnchecked>,
         coins_outpoints: &[bitcoin::OutPoint],
         feerate_vb: u64,
         timelock: Option<u16>,
+        allow_own_address: Option<bool>,
     ) -> Result<CreateRecoveryResult, CommandError> {
         if feerate_vb < 1 {
             return Err(CommandError::InvalidFeerate(feerate_vb));
@@ -1311,7 +1325,21 @@ impl DaemonControl {
             return Err(CommandError::RecoveryNotAvailable);
         }
 
+        // If DB knows (as derived address) about the provided address, it means
+        // the sweep address belongs to this wallet.
+        let mut warnings: Vec<String> = vec![];
         let sweep_addr_info = sweep_addr.info;
+        if sweep_addr_info.is_some() {
+            if !allow_own_address.unwrap_or(false) {
+                return Err(CommandError::RecoveryToOwnAddress(sweep_addr.addr));
+            }
+            warnings.push(format!(
+                "Address {} belongs to the same wallet. Recovered funds would \
+                be locked under the same descriptor again.",
+                sweep_addr.addr
+            ));
+        }
+
         let locktime = self.anti_fee_sniping_locktime();
         let CreateSpendRes {
             psbt, has_change, ..
@@ -1329,7 +1357,7 @@ impl DaemonControl {
             self.maybe_increase_last_deriv_index(&mut db_conn, &sweep_addr_info);
         }
 
-        Ok(CreateRecoveryResult { psbt })
+        Ok(CreateRecoveryResult { psbt, warnings })
     }
 }
 
@@ -1523,6 +1551,9 @@ pub struct TransactionInfo {
 pub struct CreateRecoveryResult {
     #[serde(serialize_with = "ser_to_string", deserialize_with = "deser_fromstr")]
     pub psbt: Psbt,
+
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[cfg(test)]
@@ -3136,7 +3167,9 @@ mod tests {
         };
         let dummy_txid = dummy_tx.compute_txid();
         let dummy_op = bitcoin::OutPoint::new(dummy_txid, 0);
-        let ms = DummyLiana::new_timelock(DummyBitcoind::new(), DummyDatabase::new(), 10);
+        let db = DummyDatabase::new();
+        let mut db_handle = db.clone();
+        let ms = DummyLiana::new_timelock(DummyBitcoind::new(), db, 10);
         let control = &ms.control();
         let mut db_conn = control.db().lock().unwrap().connection();
         db_conn.new_txs(&[dummy_tx]);
@@ -3146,14 +3179,14 @@ mod tests {
             bitcoin::Address::from_str("bc1qnsexk3gnuyayu92fc3tczvc7k62u22a22ua2kv").unwrap();
         // Feerate cannot be less than 1.
         assert_eq!(
-            control.create_recovery(dummy_addr.clone(), &[], 0, None),
+            control.create_recovery(dummy_addr.clone(), &[], 0, None, None),
             Err(CommandError::InvalidFeerate(0))
         );
         // If we ask to sweep to an address from another network, it will fail.
         let invalid_addr =
             bitcoin::Address::from_str("tb1qfufcrdyarcg5eph608c6l8vktrc9re6agu4se2").unwrap();
         assert!(matches!(
-            control.create_recovery(invalid_addr, &[], 1, None),
+            control.create_recovery(invalid_addr, &[], 1, None, None),
             Err(CommandError::Address(
                 address::error::ParseError::NetworkValidation { .. }
             ))
@@ -3161,12 +3194,12 @@ mod tests {
 
         // We have no coins to create recovery.
         assert!(matches!(
-            control.create_recovery(dummy_addr.clone(), &[], 1, None),
+            control.create_recovery(dummy_addr.clone(), &[], 1, None, None),
             Err(CommandError::RecoveryNotAvailable),
         ));
         // Coin is unknown.
         assert_eq!(
-            control.create_recovery(dummy_addr.clone(), &[dummy_op], 1, None),
+            control.create_recovery(dummy_addr.clone(), &[dummy_op], 1, None, None),
             Err(CommandError::UnknownOutpoint(dummy_op)),
         );
 
@@ -3185,39 +3218,39 @@ mod tests {
         db_conn.new_unspent_coins(&[dummy_coin]);
         // Recovery not available for unconfirmed coins.
         assert!(matches!(
-            control.create_recovery(dummy_addr.clone(), &[], 1, None),
+            control.create_recovery(dummy_addr.clone(), &[], 1, None, None),
             Err(CommandError::RecoveryNotAvailable),
         ));
         assert_eq!(
-            control.create_recovery(dummy_addr.clone(), &[dummy_op], 1, None),
+            control.create_recovery(dummy_addr.clone(), &[dummy_op], 1, None, None),
             Err(CommandError::OutpointNotRecoverable(dummy_op, 10)),
         );
 
         // Confirm coin such that timelock (10) has not expired at next block (101).
         db_conn.confirm_coins(&[(dummy_op, 92, 100_000)]);
         assert!(matches!(
-            control.create_recovery(dummy_addr.clone(), &[], 1, None),
+            control.create_recovery(dummy_addr.clone(), &[], 1, None, None),
             Err(CommandError::RecoveryNotAvailable),
         ));
         assert_eq!(
-            control.create_recovery(dummy_addr.clone(), &[dummy_op], 1, None),
+            control.create_recovery(dummy_addr.clone(), &[dummy_op], 1, None, None),
             Err(CommandError::OutpointNotRecoverable(dummy_op, 10)),
         );
 
         // If we use a smaller timelock value it works, even though we don't have any such
         // recovery timelock (see https://github.com/wizardsardine/liana/issues/1089).
         assert!(control
-            .create_recovery(dummy_addr.clone(), &[], 1, Some(9))
+            .create_recovery(dummy_addr.clone(), &[], 1, Some(9), None)
             .is_ok());
         assert!(control
-            .create_recovery(dummy_addr.clone(), &[dummy_op], 1, Some(9))
+            .create_recovery(dummy_addr.clone(), &[dummy_op], 1, Some(9), None)
             .is_ok());
 
         // Remove coin, re-add and confirm such that recovery available at next block.
         db_conn.remove_coins(&[dummy_op]);
         db_conn.new_unspent_coins(&[dummy_coin]);
         db_conn.confirm_coins(&[(dummy_op, 91, 100_000)]);
-        let res = control.create_recovery(dummy_addr.clone(), &[], 1, None);
+        let res = control.create_recovery(dummy_addr.clone(), &[], 1, None, None);
         assert!(res.is_ok());
         let psbt = res.unwrap().psbt;
         assert_eq!(psbt.outputs.len(), 1);
@@ -3234,13 +3267,33 @@ mod tests {
 
         // If we pass a larger timelock, it no longer works:
         assert!(matches!(
-            control.create_recovery(dummy_addr.clone(), &[], 1, Some(11)),
+            control.create_recovery(dummy_addr.clone(), &[], 1, Some(11), None),
             Err(CommandError::RecoveryNotAvailable),
         ));
         assert_eq!(
-            control.create_recovery(dummy_addr.clone(), &[dummy_op], 1, Some(11)),
+            control.create_recovery(dummy_addr.clone(), &[dummy_op], 1, Some(11), None),
             Err(CommandError::OutpointNotRecoverable(dummy_op, 11)),
         );
+
+        // Recovering to own address is refused (default behaviour)
+        let own_addr = control.get_new_address();
+        db_handle.insert_derived_address(
+            own_addr.address.clone(),
+            own_addr.derivation_index,
+            false,
+        );
+        let own_addr_unchecked = own_addr.address.as_unchecked().clone();
+        assert_eq!(
+            control.create_recovery(own_addr_unchecked.clone(), &[], 1, None, None),
+            Err(CommandError::RecoveryToOwnAddress(own_addr.address))
+        );
+
+        // allow to recover with own address with a warning attached.
+        let res = control
+            .create_recovery(own_addr_unchecked, &[], 1, None, Some(true))
+            .unwrap();
+        assert_eq!(res.warnings.len(), 1);
+        assert!(res.warnings[0].contains("belongs to the same wallet"));
 
         // If the coin is spending, it is no longer recoverable.
         db_conn.spend_coins(&[(
@@ -3249,11 +3302,11 @@ mod tests {
                 .unwrap(),
         )]);
         assert!(matches!(
-            control.create_recovery(dummy_addr.clone(), &[], 1, None),
+            control.create_recovery(dummy_addr.clone(), &[], 1, None, None),
             Err(CommandError::RecoveryNotAvailable),
         ));
         assert_eq!(
-            control.create_recovery(dummy_addr.clone(), &[dummy_op], 1, None),
+            control.create_recovery(dummy_addr.clone(), &[dummy_op], 1, None, None),
             Err(CommandError::AlreadySpent(dummy_op)),
         );
 
@@ -3265,13 +3318,13 @@ mod tests {
         db_conn.new_unspent_coins(&[dummy_coin]);
         db_conn.confirm_coins(&[(dummy_op, 91, 100_000)]);
         assert_eq!(
-            control.create_recovery(dummy_addr.clone(), &[], 1, None),
+            control.create_recovery(dummy_addr.clone(), &[], 1, None, None),
             Err(CommandError::SpendCreation(
                 SpendCreationError::CoinSelection(InsufficientFunds { missing: 1 })
             )),
         );
         assert_eq!(
-            control.create_recovery(dummy_addr.clone(), &[dummy_op], 1, None),
+            control.create_recovery(dummy_addr.clone(), &[dummy_op], 1, None, None),
             Err(CommandError::SpendCreation(
                 SpendCreationError::CoinSelection(InsufficientFunds { missing: 1 })
             )),
@@ -3294,22 +3347,28 @@ mod tests {
         db_conn.confirm_coins(&[(dummy_op_2, 92, 200_000)]);
         // Coin cannot be used as the timelock will still be in place at the next block.
         assert_eq!(
-            control.create_recovery(dummy_addr.clone(), &[], 1, None),
+            control.create_recovery(dummy_addr.clone(), &[], 1, None, None),
             Err(CommandError::SpendCreation(
                 SpendCreationError::CoinSelection(InsufficientFunds { missing: 1 })
             )),
         );
         // If we try to specify the new coin, we'll get an error that the coin is not recoverable.
         assert_eq!(
-            control.create_recovery(dummy_addr.clone(), &[dummy_op, dummy_op_2], 1, None),
+            control.create_recovery(dummy_addr.clone(), &[dummy_op, dummy_op_2], 1, None, None),
             Err(CommandError::OutpointNotRecoverable(dummy_op_2, 10)),
         );
         // Using a shorter timelock parameter works:
         assert!(control
-            .create_recovery(dummy_addr.clone(), &[], 1, Some(9))
+            .create_recovery(dummy_addr.clone(), &[], 1, Some(9), None)
             .is_ok());
         assert!(control
-            .create_recovery(dummy_addr.clone(), &[dummy_op, dummy_op_2], 1, Some(9))
+            .create_recovery(
+                dummy_addr.clone(),
+                &[dummy_op, dummy_op_2],
+                1,
+                Some(9),
+                None
+            )
             .is_ok());
 
         // Now re-add the coin with a confirmation one block earlier.
@@ -3318,7 +3377,7 @@ mod tests {
         db_conn.confirm_coins(&[(dummy_op_2, 91, 200_000)]);
 
         // Now both coins are used in the recovery and we have enough funds.
-        let res = control.create_recovery(dummy_addr.clone(), &[], 1, None);
+        let res = control.create_recovery(dummy_addr.clone(), &[], 1, None, None);
         assert!(res.is_ok());
         let psbt = res.unwrap().psbt;
         assert_eq!(psbt.outputs.len(), 1);
@@ -3334,7 +3393,8 @@ mod tests {
         );
 
         // Do the same again, now specifying the outpoints explicitly.
-        let res = control.create_recovery(dummy_addr.clone(), &[dummy_op, dummy_op_2], 1, None);
+        let res =
+            control.create_recovery(dummy_addr.clone(), &[dummy_op, dummy_op_2], 1, None, None);
         assert!(res.is_ok());
         let psbt = res.unwrap().psbt;
         assert_eq!(psbt.outputs.len(), 1);
@@ -3349,7 +3409,7 @@ mod tests {
         );
 
         // Now check that increasing the feerate increases the fee.
-        let res = control.create_recovery(dummy_addr.clone(), &[], 2, None);
+        let res = control.create_recovery(dummy_addr.clone(), &[], 2, None, None);
         assert!(res.is_ok());
         let psbt = res.unwrap().psbt;
         assert_eq!(

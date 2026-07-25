@@ -404,8 +404,15 @@ fn create_recovery(control: &DaemonControl, params: Params) -> Result<serde_json
         })
         .transpose()?
         .unwrap_or_default(); // missing is same as empty array
+    let allow_own_address = params
+        .get(4, "allow_own_address")
+        .map(|p| {
+            p.as_bool()
+                .ok_or_else(|| Error::invalid_params("Invalid 'allow_own_address' parameter."))
+        })
+        .transpose()?;
 
-    let res = control.create_recovery(address, &outpoints, feerate, timelock)?;
+    let res = control.create_recovery(address, &outpoints, feerate, timelock, allow_own_address)?;
     Ok(serde_json::json!(&res))
 }
 

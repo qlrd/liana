@@ -202,7 +202,6 @@ def test_listaddresses(lianad):
 
 
 def test_listrevealedaddresses(lianad, bitcoind):
-
     # Get addresses for reference:
     addresses = lianad.rpc.listaddresses(0, 10)["addresses"]
 
@@ -1298,7 +1297,22 @@ def test_create_recovery(lianad, bitcoind):
     ][0]
     reco_address = bitcoind.rpc.getnewaddress()
     res = lianad.rpc.createrecovery(reco_address, 18)
+
+    # No warnings because it swept to an external address
+    assert len(res["warnings"]) == 0
     reco_psbt = PSBT.from_base64(res["psbt"])
+
+    # Recover to an address of this same wallet (refuse)
+    own_address = lianad.rpc.getnewaddress()["address"]
+    with pytest.raises(RpcError, match="belongs to this wallet"):
+        lianad.rpc.createrecovery(own_address, 18)
+
+    # Recover to own address (explicitly allowed)
+    res_own = lianad.rpc.createrecovery(
+        address=own_address, feerate=18, allow_own_address=True
+    )
+    assert len(res_own["warnings"]) == 1
+    assert "belongs to the same wallet" in res_own["warnings"][0]
 
     # Do the same passing all three coins explicitly:
     res_op = lianad.rpc.createrecovery(reco_address, 18, 10, first_outpoints)

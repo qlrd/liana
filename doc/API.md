@@ -461,19 +461,25 @@ cover the requested feerate.
 
 #### Request
 
-| Field      | Type                   | Description                                                                               |
-| ---------- | ---------------------- | ----------------------------------------------------------------------------------------- |
-| `address`  | str                    | The Bitcoin address to sweep the coins to.                                                |
-| `feerate`  | integer                | Target feerate for the transaction, in satoshis per virtual byte.                         |
-| `timelock` | int (optional)         | Recovery path to be used, identified by the number of blocks after which it is available. |
-| `outpoints`| list of str (optional) | List of the coins to be recovered, as `txid:vout`.                                        |
+| Field               | Type                   | Description                                                                               |
+| ------------------- | ---------------------- | ----------------------------------------------------------------------------------------- |
+| `address`           | str                    | The Bitcoin address to sweep the coins to.                                                |
+| `feerate`           | integer                | Target feerate for the transaction, in satoshis per virtual byte.                         |
+| `timelock`          | int (optional)         | Recovery path to be used, identified by the number of blocks after which it is available. |
+| `outpoints`         | list of str (optional) | List of the coins to be recovered, as `txid:vout`.                                        |
+| `allow_own_address` | bool (optional)        | Allow an address that belongs to this same wallet as recovery (default: `false`).         |
 
 
 #### Response
 
-| Field          | Type      | Description                                          |
-| -------------- | --------- | ---------------------------------------------------- |
-| `psbt`         | string    | PSBT of the recovery transaction, encoded as base64. |
+| Field          | Type        | Description                                           |
+| -------------- | ----------- | ----------------------------------------------------- |
+| `psbt`         | string      | PSBT of the recovery transaction, encoded as base64.  |
+| `warnings`     | list of str | Warnings, if any, generated during recovery creation. |
+
+An error (code 1001) will be returned if the sweep address is known to belong to this wallet,
+since recovered funds would be locked under the same descriptor again. Set `allow_own_address`
+to proceed anyway; a warning will then be included in the `warnings` response field instead.
 
 ### `updatelabels`
 

@@ -930,12 +930,15 @@ impl Daemon for BackendWalletClient {
         Err(DaemonError::NoAnswer)
     }
 
+    // TODO(#1654): the own-address check is not enforced here (need to check how
+    // the backend API could use allow_own_address param)
     async fn create_recovery(
         &self,
         address: Address<address::NetworkUnchecked>,
         coins_outpoints: &[OutPoint],
         feerate_vb: u64,
         sequence: Option<u16>,
+        _allow_own_address: Option<bool>,
     ) -> Result<Psbt, DaemonError> {
         let timelock = sequence.ok_or(DaemonError::Unexpected("Missing sequence".to_string()))?;
         let res: api::DraftPsbt = self

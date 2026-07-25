@@ -434,7 +434,13 @@ impl DefineSpend {
             // If recovery timelock is set, create a recovery transaction. Otherwise, a regular spend.
             if let Some(reco_tl) = recovery_timelock {
                 daemon
-                    .create_recovery(max_address.clone(), &outpoints, feerate_vb, Some(reco_tl))
+                    .create_recovery(
+                        max_address.clone(),
+                        &outpoints,
+                        feerate_vb,
+                        Some(reco_tl),
+                        Some(true), // TODO(#1654)
+                    )
                     .await
                     // Map the PSBT to `CreateSpendResult` result. We only need the PSBT below.
                     .map(|psbt| CreateSpendResult::Success {
@@ -735,6 +741,7 @@ impl Step for DefineSpend {
                                             &inputs,
                                             feerate_vb,
                                             Some(reco_tl),
+                                            Some(true), // TODO(#1654)
                                         )
                                         .await
                                         .map_err(|e| e.into())

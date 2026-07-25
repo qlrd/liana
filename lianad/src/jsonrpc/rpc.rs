@@ -51,6 +51,9 @@ pub struct Request {
 /// A failure to broadcast a transaction to the P2P network.
 const BROADCAST_ERROR: i64 = 1_000;
 
+/// A failure while sweeping funds to an address from the wallet itself.
+const RECOVERY_TO_OWN_ADDRESS_ERROR: i64 = 1_001;
+
 /// JSONRPC2 error codes. See https://www.jsonrpc.org/specification#error_object.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum ErrorCode {
@@ -173,6 +176,10 @@ impl From<commands::CommandError> for Error {
             commands::CommandError::TxBroadcast(_) => {
                 Error::new(ErrorCode::ServerError(BROADCAST_ERROR), e.to_string())
             }
+            commands::CommandError::RecoveryToOwnAddress(_) => Error::new(
+                ErrorCode::ServerError(RECOVERY_TO_OWN_ADDRESS_ERROR),
+                e.to_string(),
+            ),
         }
     }
 }

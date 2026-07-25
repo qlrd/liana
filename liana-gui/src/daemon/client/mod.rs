@@ -209,6 +209,7 @@ impl<C: Client + Send + Sync + Debug> Daemon for Lianad<C> {
         coins_outpoints: &[OutPoint],
         feerate_vb: u64,
         sequence: Option<u16>,
+        allow_own_address: Option<bool>,
     ) -> Result<Psbt, DaemonError> {
         let mut params = serde_json::Map::new();
         params.insert("address".to_string(), json!(address));
@@ -216,6 +217,9 @@ impl<C: Client + Send + Sync + Debug> Daemon for Lianad<C> {
         params.insert("feerate".to_string(), json!(feerate_vb));
         if let Some(sequence) = sequence {
             params.insert("timelock".to_string(), json!(sequence));
+        }
+        if let Some(allow_own_address) = allow_own_address {
+            params.insert("allow_own_address".to_string(), json!(allow_own_address));
         }
         let res: CreateRecoveryResult = self.call("createrecovery", Some(params))?;
         Ok(res.psbt)
